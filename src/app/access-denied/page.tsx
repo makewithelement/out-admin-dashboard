@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+export const dynamic = "force-dynamic";
+
 export default function AccessDeniedPage() {
   return (
     <main className="flex min-h-screen items-center justify-center px-4 py-12">

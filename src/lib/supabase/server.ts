@@ -5,6 +5,9 @@ import { getPublicSupabaseEnv } from "@/lib/env/public";
 /**
  * SSR Supabase client bound to the current request cookies.
  * Used for Auth session reads — not for cross-user aggregates.
+ *
+ * Token-refresh cache headers from @supabase/ssr cannot be written here
+ * (Server Components). The Proxy applies them on every auth response.
  */
 export async function createClient() {
   const cookieStore = await cookies();

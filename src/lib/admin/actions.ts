@@ -5,6 +5,7 @@ import {
   isEmailAllowlisted,
   parseAdminEmails,
 } from "@/lib/admin/allowlist";
+import { isStaleRefreshTokenError } from "@/lib/supabase/auth-errors";
 import { createClient } from "@/lib/supabase/server";
 
 export type AdminAccessResult =
@@ -46,10 +47,43 @@ export async function verifyAdminAccessAfterLogin(): Promise<AdminAccessResult> 
   }
 
   const supabase = await createClient();
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
+  let user: { id: string; email?: string | null } | null = null;
+  let error: { message?: string; code?: string } | null = null;
+
+  try {
+    const result = await supabase.auth.getUser();
+    user = result.data.user;
+    error = result.error;
+  } catch (thrown) {
+    if (isStaleRefreshTokenError(thrown)) {
+      try {
+        await supabase.auth.signOut({ scope: "local" });
+      } catch {
+        // ignore
+      }
+      return {
+        ok: false,
+        code: "session_missing",
+        message:
+          "Die Anmeldung war erfolgreich, aber die Session konnte nicht gespeichert werden.",
+      };
+    }
+    throw thrown;
+  }
+
+  if (isStaleRefreshTokenError(error)) {
+    try {
+      await supabase.auth.signOut({ scope: "local" });
+    } catch {
+      // ignore
+    }
+    return {
+      ok: false,
+      code: "session_missing",
+      message:
+        "Die Anmeldung war erfolgreich, aber die Session konnte nicht gespeichert werden.",
+    };
+  }
 
   if (error || !user) {
     console.info("[Admin Login]", {
@@ -78,7 +112,15 @@ export async function verifyAdminAccessAfterLogin(): Promise<AdminAccessResult> 
   });
 
   if (!allowed) {
-    await supabase.auth.signOut();
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      try {
+        await supabase.auth.signOut({ scope: "local" });
+      } catch {
+        // ignore
+      }
+    }
     return {
       ok: false,
       code: "not_admin",
@@ -100,6 +142,14 @@ export async function verifyAdminAccessAfterLogin(): Promise<AdminAccessResult> 
  */
 export async function signOutAction() {
   const supabase = await createClient();
-  await supabase.auth.signOut();
+  try {
+    await supabase.auth.signOut();
+  } catch {
+    try {
+      await supabase.auth.signOut({ scope: "local" });
+    } catch {
+      // Still send the user to login even if cookie writes fail.
+    }
+  }
   redirect("/login");
 }

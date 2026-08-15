@@ -6,6 +6,10 @@ import {
   isEmailAllowlisted,
   parseAdminEmails,
 } from "@/lib/admin/allowlist";
+import {
+  identityFromClaims,
+  isStaleRefreshTokenError,
+} from "@/lib/supabase/auth-errors";
 import { createClient } from "@/lib/supabase/server";
 
 export type AdminSession = {
@@ -13,35 +17,55 @@ export type AdminSession = {
   email: string;
 };
 
+async function readVerifiedAdminIdentity() {
+  const supabase = await createClient();
+  try {
+    const { data, error } = await supabase.auth.getClaims();
+    if (isStaleRefreshTokenError(error)) {
+      try {
+        await supabase.auth.signOut({ scope: "local" });
+      } catch {
+        // Cookie write may fail in a Server Component; Proxy clears next hop.
+      }
+      return { supabase, identity: null as AdminSession | null };
+    }
+    return { supabase, identity: identityFromClaims(data?.claims) };
+  } catch (error) {
+    if (isStaleRefreshTokenError(error)) {
+      try {
+        await supabase.auth.signOut({ scope: "local" });
+      } catch {
+        // ignore
+      }
+    }
+    return { supabase, identity: null as AdminSession | null };
+  }
+}
+
 /**
  * Server-side guard for dashboard routes.
- * Verifies Supabase Auth session + ADMIN_EMAILS allowlist.
- * Never trust client-only checks for authorization.
+ * Verifies JWT claims (signature) + ADMIN_EMAILS allowlist.
+ * Never trust client-only checks or unverified session user objects.
  */
 export async function requireAdmin(): Promise<AdminSession> {
   const allowlist = parseAdminEmails(process.env.ADMIN_EMAILS);
   assertAllowlistConfigured(allowlist);
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-
-  if (error || !user) {
+  const { supabase, identity } = await readVerifiedAdminIdentity();
+  if (!identity) {
     redirect("/login");
   }
 
-  const email = user.email ?? null;
-  if (!isEmailAllowlisted(email, allowlist)) {
-    await supabase.auth.signOut();
+  if (!isEmailAllowlisted(identity.email, allowlist)) {
+    try {
+      await supabase.auth.signOut({ scope: "local" });
+    } catch {
+      // ignore
+    }
     redirect("/access-denied");
   }
 
-  return {
-    userId: user.id,
-    email: email!.trim().toLowerCase(),
-  };
+  return identity;
 }
 
 /** Soft check used by login page (redirect away if already admin). */
@@ -50,17 +74,10 @@ export async function getAdminSessionOrNull(): Promise<AdminSession | null> {
     const allowlist = parseAdminEmails(process.env.ADMIN_EMAILS);
     if (allowlist.length === 0) return null;
 
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user?.email) return null;
-    if (!isEmailAllowlisted(user.email, allowlist)) return null;
-
-    return {
-      userId: user.id,
-      email: user.email.trim().toLowerCase(),
-    };
+    const { identity } = await readVerifiedAdminIdentity();
+    if (!identity) return null;
+    if (!isEmailAllowlisted(identity.email, allowlist)) return null;
+    return identity;
   } catch {
     return null;
   }

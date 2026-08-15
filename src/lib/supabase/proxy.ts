@@ -4,12 +4,16 @@ import { getPublicSupabaseEnv } from "@/lib/env/public";
 
 /**
  * Supabase client for Next.js Proxy (formerly Middleware).
- * Refreshes the auth session cookies on the response.
+ *
+ * setAll writes refreshed (or cleared) cookies to:
+ * 1. request.cookies — so Server Components see the new session
+ * 2. response.cookies — so the browser replaces the old tokens
+ *
+ * Cache headers from @supabase/ssr are copied onto the response so CDNs
+ * never cache Set-Cookie for a session.
  */
 export function createProxyClient(request: NextRequest) {
-  let response = NextResponse.next({
-    request: { headers: request.headers },
-  });
+  let response = NextResponse.next({ request });
 
   const { url, publishableKey } = getPublicSupabaseEnv();
 
@@ -18,15 +22,16 @@ export function createProxyClient(request: NextRequest) {
       getAll() {
         return request.cookies.getAll();
       },
-      setAll(cookiesToSet) {
+      setAll(cookiesToSet, headers) {
         cookiesToSet.forEach(({ name, value }) => {
           request.cookies.set(name, value);
         });
-        response = NextResponse.next({
-          request: { headers: request.headers },
-        });
+        response = NextResponse.next({ request });
         cookiesToSet.forEach(({ name, value, options }) => {
           response.cookies.set(name, value, options);
+        });
+        Object.entries(headers ?? {}).forEach(([key, value]) => {
+          response.headers.set(key, value);
         });
       },
     },
