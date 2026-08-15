@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { verifyAdminAccessAfterLogin } from "@/lib/admin/actions";
+import { clearDocumentAuthCookies } from "@/lib/supabase/auth-cookies";
 import { createClient } from "@/lib/supabase/client";
 
 function mapSignInError(error: {
@@ -143,6 +144,10 @@ export function LoginForm() {
     let destination: "/dashboard" | null = null;
 
     try {
+      // Drop leftover auth cookies (including chunks) so a burned refresh
+      // token cannot be mixed with the new session.
+      clearDocumentAuthCookies();
+
       let supabase;
       try {
         supabase = createClient();

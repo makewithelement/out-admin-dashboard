@@ -1,5 +1,7 @@
 import { LoginForm } from "@/components/auth/LoginForm";
 
+export const dynamic = "force-dynamic";
+
 /**
  * Soft bounce for already-logged-in admins is handled by `src/proxy.ts`.
  */
