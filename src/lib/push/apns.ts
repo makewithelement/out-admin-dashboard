@@ -1,8 +1,17 @@
 import "server-only";
 
 import http2 from "node:http2";
-import { SignJWT, importPKCS8 } from "jose";
-import type { ApnsConfig, ApnsEnvironment } from "@/lib/push/config";
+import type { ApnsConfig } from "@/lib/push/config";
+import {
+  APNS_JWT_REUSE_SECONDS,
+  apnsHostFor,
+} from "@/lib/push/apns-env";
+import { signApnsProviderJwt } from "@/lib/push/apns-jwt";
+import {
+  buildApnsDiagnosticLog,
+  inspectSignedProviderJwt,
+  logApnsDiagnostics,
+} from "@/lib/push/apns-diagnostics";
 
 export type ApnsSendResult =
   | {
@@ -17,38 +26,51 @@ export type ApnsSendResult =
       unregistered: boolean;
     };
 
-const hostFor = (env: ApnsEnvironment) =>
-  env === "production"
-    ? "api.push.apple.com"
-    : "api.sandbox.push.apple.com";
-
-let cachedJwt: { token: string; expiresAt: number; keyId: string } | null =
-  null;
+let cachedJwt: { token: string; iat: number; keyId: string } | null = null;
 
 async function getProviderToken(config: ApnsConfig): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   if (
     cachedJwt &&
     cachedJwt.keyId === config.keyId &&
-    cachedJwt.expiresAt - 60 > now
+    now - cachedJwt.iat < APNS_JWT_REUSE_SECONDS &&
+    now - cachedJwt.iat >= 0
   ) {
     return cachedJwt.token;
   }
 
-  const key = await importPKCS8(config.privateKeyPem, "ES256");
-  const token = await new SignJWT({})
-    .setProtectedHeader({ alg: "ES256", kid: config.keyId })
-    .setIssuer(config.teamId)
-    .setIssuedAt(now)
-    .setExpirationTime(now + 50 * 60)
-    .sign(key);
-
+  const token = await signApnsProviderJwt(config, now);
   cachedJwt = {
     token,
-    expiresAt: now + 50 * 60,
+    iat: now,
     keyId: config.keyId,
   };
   return token;
+}
+
+function emitApnsDiagnostics(
+  config: ApnsConfig,
+  token: string | null,
+): void {
+  let jwt = null;
+  if (token) {
+    try {
+      jwt = inspectSignedProviderJwt(token, config.keyId, config.teamId);
+    } catch {
+      jwt = null;
+    }
+  }
+  logApnsDiagnostics(
+    buildApnsDiagnosticLog({
+      keyId: config.keyId,
+      teamId: config.teamId,
+      privateKeyPem: config.privateKeyPem,
+      bundleId: config.bundleId,
+      environment: config.environment,
+      apnsHost: apnsHostFor(config.environment),
+      jwt,
+    }),
+  );
 }
 
 /**
@@ -74,7 +96,9 @@ export async function sendApnsAlert(input: {
   let providerToken: string;
   try {
     providerToken = await getProviderToken(config);
+    emitApnsDiagnostics(config, providerToken);
   } catch {
+    emitApnsDiagnostics(config, null);
     return {
       ok: false,
       status: null,
@@ -83,7 +107,7 @@ export async function sendApnsAlert(input: {
     };
   }
 
-  const host = hostFor(config.environment);
+  const host = apnsHostFor(config.environment);
   const path = `/3/device/${token}`;
   const body = JSON.stringify(payload);
 
