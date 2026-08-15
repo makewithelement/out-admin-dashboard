@@ -1,36 +1,37 @@
 import "server-only";
 
-export type ApnsEnvironment = "sandbox" | "production";
+import {
+  normalizePrivateKey,
+  unwrapEnvQuotes,
+  type ApnsConfig,
+  type ApnsEnvironment,
+} from "@/lib/push/apns-env";
 
-export type ApnsConfig = {
-  keyId: string;
-  teamId: string;
-  /** PEM contents of the .p8 key (BEGIN PRIVATE KEY). */
-  privateKeyPem: string;
-  bundleId: string;
-  environment: ApnsEnvironment;
-};
-
-function normalizePrivateKey(raw: string): string {
-  // Support env values with escaped newlines.
-  return raw.replace(/\\n/g, "\n").trim();
-}
+export type { ApnsConfig, ApnsEnvironment };
 
 /**
  * Returns APNs config when all required env vars are present; otherwise null.
  * Never logs the private key.
  */
 export function getApnsConfig(): ApnsConfig | null {
-  const keyId = process.env.APNS_KEY_ID?.trim();
-  const teamId = process.env.APNS_TEAM_ID?.trim();
-  const privateKeyRaw = process.env.APNS_PRIVATE_KEY?.trim();
+  const keyId = process.env.APNS_KEY_ID
+    ? unwrapEnvQuotes(process.env.APNS_KEY_ID)
+    : "";
+  const teamId = process.env.APNS_TEAM_ID
+    ? unwrapEnvQuotes(process.env.APNS_TEAM_ID)
+    : "";
+  const privateKeyRaw = process.env.APNS_PRIVATE_KEY;
   const bundleId =
-    process.env.APNS_BUNDLE_ID?.trim() || "app.10x.out";
+    (process.env.APNS_BUNDLE_ID
+      ? unwrapEnvQuotes(process.env.APNS_BUNDLE_ID)
+      : "") || "app.10x.out";
   const environmentRaw = (
-    process.env.APNS_ENVIRONMENT?.trim() || "sandbox"
+    (process.env.APNS_ENVIRONMENT
+      ? unwrapEnvQuotes(process.env.APNS_ENVIRONMENT)
+      : "") || "sandbox"
   ).toLowerCase();
 
-  if (!keyId || !teamId || !privateKeyRaw) return null;
+  if (!keyId || !teamId || !privateKeyRaw?.trim()) return null;
   if (environmentRaw !== "sandbox" && environmentRaw !== "production") {
     return null;
   }
@@ -50,11 +51,18 @@ export function isApnsConfigured(): boolean {
 
 export function getApnsPublicStatus() {
   const config = getApnsConfig();
+  const fallbackEnv = process.env.APNS_ENVIRONMENT
+    ? unwrapEnvQuotes(process.env.APNS_ENVIRONMENT).toLowerCase()
+    : "";
+  const fallbackBundle = process.env.APNS_BUNDLE_ID
+    ? unwrapEnvQuotes(process.env.APNS_BUNDLE_ID)
+    : "";
+
   return {
     configured: config != null,
-    bundleId: config?.bundleId ?? process.env.APNS_BUNDLE_ID?.trim() ?? "app.10x.out",
+    bundleId: config?.bundleId || fallbackBundle || "app.10x.out",
     environment: (config?.environment ??
-      (process.env.APNS_ENVIRONMENT?.trim().toLowerCase() === "production"
+      (fallbackEnv === "production"
         ? "production"
         : "sandbox")) as ApnsEnvironment,
   };
